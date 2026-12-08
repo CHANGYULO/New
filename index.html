@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>雷達球速計</title>
+<meta name="claude:search" content="手機用的都卜勒雷達球速計：把 HB100 或 CDM324 雷達模組的中頻訊號接進手機麥克風，頁面做 FFT 找出都卜勒頻率並換算成 km/h 或 mph。可即時量測，也可分析錄音檔，逐球列出球速、頻率與訊噪比。外觀像球場記分板，深綠底配大型白色數字和頻譜圖。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700&family=Noto+Sans+TC:wght@400;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: 球場工具，乾脆、可信，數字最大
+   IDEA: 球場電子記分板上的球速欄
+   PICTURE: 深綠記分板：巨大粉筆白球速數字＋即時頻譜條
+   COLOUR+TYPE: 草皮深綠、粉筆白、縫線紅；Barlow Condensed 數字＋Noto Sans TC
+   LAYOUT: 記分板置頂，旁邊是模式與控制，下方紀錄與設定；窄螢幕單欄 */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a1a13);--ink:light-dark(#10241b,#ecf2ee);--mute:light-dark(#536559,#9db3a7);--line:light-dark(#d3ded7,#24392f);--card:light-dark(#f1f5f2,#11261c);--field:#0b3d2c;--chalk:#f4f7f2;--red:#d9342a;--red2:light-dark(#b8281f,#ff6d62)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans TC",system-ui,sans-serif;overflow-x:clip}
+.num{font-family:"Barlow Condensed","Noto Sans TC",sans-serif;font-variant-numeric:tabular-nums}
+.band{padding:clamp(18px,3vw,40px) max(4vw,16px);max-width:1240px;margin:0 auto}
+button,select,input{font:inherit;font-size:16px;color:inherit}
+.btn{min-height:44px;padding:0 18px;border-radius:10px;border:1px solid var(--line);background:var(--card);cursor:pointer}
+.btn:focus-visible,select:focus-visible,input:focus-visible,label.btn:focus-within{outline:3px solid var(--red2);outline-offset:2px}
+.btn.pri{background:var(--red);border-color:var(--red);color:#fff;font-weight:700}
+h2{font-size:20px;line-height:1.25;margin:0 0 12px}
+.small{font-size:14px;color:var(--mute)}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:clamp(16px,2.5vw,32px);align-items:start}
+@media(max-width:860px){.top{grid-template-columns:minmax(0,1fr)}}
+.board{background:var(--field);color:var(--chalk);border-radius:18px;padding:clamp(16px,3vw,28px);box-shadow:inset 0 0 0 2px rgba(244,247,242,.14),0 18px 40px -24px rgba(0,0,0,.55);background-image:radial-gradient(120% 80% at 20% 0%,rgba(255,255,255,.08),transparent 60%)}
+.bhead{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:15px;opacity:.85}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:rgba(244,247,242,.3);margin-right:8px;vertical-align:1px}
+.dot.on{background:var(--red);box-shadow:0 0 0 4px rgba(217,52,42,.28);animation:pulse 1.2s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 8px rgba(217,52,42,0)}}
+.readout{display:flex;align-items:baseline;gap:12px;margin:4px 0 2px}
+#spd{font-size:clamp(96px,26vw,200px);line-height:.92;font-weight:700;letter-spacing:-.01em}
+#spd.flash{animation:fl .7s}
+@keyframes fl{0%{color:#fff;text-shadow:0 0 28px rgba(255,255,255,.55)}100%{text-shadow:none}}
+#unit{font-size:clamp(24px,5vw,36px);font-weight:500;opacity:.85}
+#sub{font-size:15px;opacity:.85;min-height:24px}
+#liveV{font-size:15px;color:#ffd0cc;min-height:24px}
+.fig{position:relative;height:clamp(120px,18vw,170px);margin-top:12px;border-top:1px solid rgba(244,247,242,.18)}
+.fig>canvas{position:absolute;inset:0;width:100%;height:100%}
+</style>
+<header class="band" style="padding-bottom:0">
+  <h1 style="font-size:clamp(28px,4.5vw,40px);line-height:1.1;margin:0;text-wrap:balance">雷達球速計</h1>
+  <p class="small" style="margin:6px 0 0">HB100／CDM324 的中頻訊號接進手機麥克風，換算成球速。</p>
+</header>
+
+<main class="band top">
+  <section class="board" aria-label="球速顯示">
+    <div class="bhead"><span><span class="dot" id="dot"></span><span id="modeLbl">最新一球</span></span><span class="num" id="cnt">0 球</span></div>
+    <div class="readout"><span class="num" id="spd">--.-</span><span class="num" id="unit">km/h</span></div>
+    <div id="sub">還沒有紀錄</div>
+    <div id="liveV"></div>
+    <div class="fig"><canvas id="spec" aria-label="頻譜圖"></canvas></div>
+  </section>
+
+<style>
+.panel{display:grid;gap:14px}
+.seg{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:12px;padding:4px;background:var(--card)}
+.seg button{min-height:44px;border:0;border-radius:9px;background:transparent;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--bg);font-weight:700;box-shadow:0 1px 3px rgba(0,0,0,.18)}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.meter{height:10px;border-radius:5px;background:var(--card);border:1px solid var(--line);overflow:hidden}
+.meter i{display:block;height:100%;width:0;background:#2f9e63}
+#st{min-height:24px;font-size:15px}
+#st.warn{color:var(--red2)}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+label.btn{display:inline-flex;align-items:center}
+</style>
+  <section class="panel" aria-label="量測模式">
+    <div class="seg" role="group" aria-label="模式">
+      <button id="mLive" aria-pressed="true">即時（麥克風）</button>
+      <button id="mFile" aria-pressed="false">分析錄音檔</button>
+    </div>
+    <div id="livePanel" class="panel">
+      <div class="row"><button class="btn pri" id="liveBtn">開始量測</button><span class="small">輸入電平</span></div>
+      <div class="meter" aria-label="輸入電平"><i id="lvl"></i></div>
+      <p class="small" style="margin:0">需要麥克風權限。在 Claude 裡開啟時瀏覽器會擋麥克風，請改用「分析錄音檔」，或把這個 HTML 放到 https 網址（例如 GitHub Pages）再用手機開。</p>
+    </div>
+    <div id="filePanel" class="panel" hidden>
+      <div class="row">
+        <label class="btn pri">選擇錄音檔<input type="file" id="file" accept="audio/*,.m4a,.wav,.mp3,.aac"></label>
+        <button class="btn" id="simBtn">用模擬訊號試跑</button>
+      </div>
+      <p class="small" style="margin:0">接上電路後用手機錄音程式錄下整段投球（m4a 或 wav），再選檔分析。模擬訊號含 128、112 km/h 兩球、一顆 58 km/h 回傳球，以及 1.5 kHz 的固定干擾音。</p>
+    </div>
+    <div id="st" role="status"></div>
+  </section>
+</main>
+
+<style>
+.two{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:clamp(20px,3vw,40px)}
+@media(max-width:860px){.two{grid-template-columns:minmax(0,1fr)}}
+#sum{display:flex;flex-wrap:wrap;gap:6px 20px;margin-bottom:10px}
+#sum b{font-size:28px;font-weight:700}
+#hist{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+#hist li{display:grid;grid-template-columns:3em minmax(0,1fr) auto;gap:4px 12px;align-items:center;padding:8px 4px;border-bottom:1px solid var(--line);cursor:pointer}
+#hist li.sel{background:var(--card)}
+#hist .v{font-size:30px;font-weight:700;line-height:1.1}
+#hist .i{color:var(--mute)}
+#hist .btn{min-height:40px;padding:0 12px;font-size:14px}
+.empty{color:var(--mute);padding:16px 4px}
+.set{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.set label{display:grid;gap:4px;font-size:14px;color:var(--mute)}
+.set select,.set input{min-height:44px;padding:0 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg)}
+.notes{margin:18px 0 0;padding-left:1.2em;font-size:15px;color:var(--mute)}
+.notes li{margin:4px 0}
+</style>
+<section class="band two">
+  <div>
+    <h2>投球紀錄</h2>
+    <div id="sum" class="num"></div>
+    <ul id="hist"></ul>
+    <div class="row" style="margin-top:12px"><button class="btn" id="copyBtn">複製紀錄</button><button class="btn" id="clrBtn">清除紀錄</button></div>
+  </div>
+  <div>
+    <h2>設定</h2>
+    <div class="set">
+      <label>雷達模組<select id="sensor"><option value="hb100">HB100</option><option value="cdm324">CDM324</option><option value="custom">自訂</option></select></label>
+      <label>發射頻率（GHz）<input id="f0" type="number" step="0.001" inputmode="decimal"></label>
+      <label>單位<select id="units"><option value="kmh">km/h</option><option value="mph">mph</option></select></label>
+      <label>雷達偏角（度）<input id="ang" type="number" min="0" max="45" step="1" inputmode="numeric"></label>
+      <label>最低速度<input id="vmin" type="number" min="5" step="5" inputmode="numeric"></label>
+      <label>最高速度<input id="vmax" type="number" min="20" step="5" inputmode="numeric"></label>
+      <label>偵測門檻（dB）<input id="thr" type="number" min="6" max="40" step="1" inputmode="numeric"></label>
+    </div>
+    <ul class="notes">
+      <li>速度上下限以 km/h 輸入，只影響之後的量測；換模組或偏角會重算全部紀錄。</li>
+      <li>單通道雷達分不出靠近或遠離，回傳給投手的球也會記一筆，可點「刪除」。</li>
+      <li>量到的是球接近本壘最後幾公尺的速度，通常比出手球速低約 5–10%。</li>
+      <li>電平條常頂到紅色代表削波，請調低第二級增益。</li>
+    </ul>
+  </div>
+</section>
+
+<script>
+{
+/*CORE*/
+const C=299792458;
+const hzPerKmh=S=>2*S.f0*1e9/(C*3.6)*Math.cos((S.ang||0)*Math.PI/180);
+function makeFFT(N){const L=Math.round(Math.log2(N)),rev=new Uint32Array(N),co=new Float64Array(N/2),si=new Float64Array(N/2);
+  for(let i=0;i<N;i++){let r=0,x=i;for(let j=0;j<L;j++){r=(r<<1)|(x&1);x>>=1}rev[i]=r}
+  for(let i=0;i<N/2;i++){co[i]=Math.cos(2*Math.PI*i/N);si[i]=Math.sin(2*Math.PI*i/N)}
+  return(re,im)=>{for(let i=0;i<N;i++){const j=rev[i];if(j>i){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
+    for(let sz=2;sz<=N;sz<<=1){const h=sz>>1,st=N/sz;for(let i=0;i<N;i+=sz)for(let j=0,k=0;j<h;j++,k+=st){const a=i+j,b=a+h,tr=re[b]*co[k]+im[b]*si[k],ti=im[b]*co[k]-re[b]*si[k];re[b]=re[a]-tr;im[b]=im[a]-ti;re[a]+=tr;im[a]+=ti}}}}
+const hann=N=>Float64Array.from({length:N},(_,i)=>0.5-0.5*Math.cos(2*Math.PI*i/N));
+function interp(db,k){const a=db[k-1],b=db[k],c=db[k+1],d=a-2*b+c;let p=d<0?0.5*(a-c)/d:0;if(!(Math.abs(p)<=0.5))p=0;return k+p}
+function measure(db,bg,kLo,kHi,bin,K,thr){let k=-1,ex=-1e9;for(let i=kLo;i<=kHi;i++){const e=db[i]-bg[i];if(e>ex){ex=e;k=i}}
+  if(k<0||ex<thr)return null;const hz=interp(db,k)*bin;return{v:hz/K,hz,snr:ex}}
+function summarize(ev){const s=ev.f.map(d=>d.v).sort((a,b)=>a-b),m=s[s.length>>1],kept=ev.f.filter(d=>Math.abs(d.v-m)<=0.08*m);
+  let b=kept[0];for(const d of kept)if(d.v>b.v)b=d;return{hz:b.hz,snr:Math.max(...kept.map(d=>d.snr)),n:ev.f.length,t:ev.t0,spec:b.spec}}
+function makeGrouper(emit,minF=2,gap=0.2){let ev=null;const fl=()=>{if(ev&&ev.f.length>=minF)emit(summarize(ev));ev=null};
+  return{push(t,d){if(d){if(ev&&t-ev.last<=gap){ev.f.push(d);ev.last=t}else{fl();ev={t0:t,last:t,f:[d]}}}else if(ev&&t-ev.last>gap)fl()},flush:fl}}
+async function analyzeSamples(x,fs,S,prog){
+  const N=fs>=32000?4096:2048,hop=N>>2,fft=makeFFT(N),w=hann(N),bin=fs/N,K=hzPerKmh(S);
+  const W=Math.min(N/2-1,Math.ceil(S.vmax*K*1.15/bin)+2),kLo=Math.max(3,Math.ceil(S.vmin*K/bin)),kHi=Math.min(W-3,Math.floor(S.vmax*K/bin));
+  const nF=Math.floor((x.length-N)/hop)+1;if(!(nF>=8))throw new Error('short');
+  const all=new Float32Array(nF*W),re=new Float64Array(N),im=new Float64Array(N);
+  for(let f=0;f<nF;f++){const o=f*hop;for(let i=0;i<N;i++){re[i]=x[o+i]*w[i];im[i]=0}fft(re,im);const b=f*W;
+    for(let k=0;k<W;k++)all[b+k]=10*Math.log10(re[k]*re[k]+im[k]*im[k]+1e-20);
+    if(f%300===299){prog&&prog(f/nF);await new Promise(r=>setTimeout(r,0))}}
+  const step=Math.max(1,Math.floor(nF/1500)),cnt=Math.floor((nF-1)/step)+1,col=new Float32Array(cnt),bg=new Float32Array(W);
+  for(let k=0;k<W;k++){for(let j=0;j<cnt;j++)col[j]=all[j*step*W+k];col.sort();bg[k]=col[cnt>>1]}
+  const out=[],g=makeGrouper(p=>out.push(p),2);
+  for(let f=0;f<nF;f++){const db=all.subarray(f*W,(f+1)*W),d=measure(db,bg,kLo,kHi,bin,K,S.thr);if(d)d.spec={db,bg,bin};g.push((f*hop+N/2)/fs,d)}
+  g.flush();return out}
+function synth(fs,S){const n=Math.round(fs*8),x=new Float32Array(n),K=hzPerKmh(S);let s=12345;
+  const u=()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+  for(let i=0;i<n;i++)x[i]=0.02*Math.sqrt(-2*Math.log(u()+1e-12))*Math.cos(2*Math.PI*u())+0.01*Math.sin(2*Math.PI*1500*i/fs);
+  for(const[t0,v0,T]of[[1.5,128,0.17],[4,112,0.2],[6,58,0.45]]){const m=Math.round(T*fs),i0=Math.round(t0*fs),fade=Math.round(0.005*fs);let ph=0;
+    for(let j=0;j<m;j++){const tt=j/m;ph+=2*Math.PI*v0*(1-0.025*tt)*K/fs;x[i0+j]+=0.12*tt*tt*Math.min(1,(m-j)/fade)*Math.sin(ph)}}
+  return x}
+/*ENDCORE*/
+
+const $=id=>document.getElementById(id);
+const DEF={sensor:'hb100',f0:10.525,unit:'kmh',vmin:40,vmax:200,thr:15,ang:0};
+let S={...DEF};try{Object.assign(S,JSON.parse(localStorage.getItem('radar-speed-v1')||'{}'))}catch(e){}
+const save=()=>{try{localStorage.setItem('radar-speed-v1',JSON.stringify(S))}catch(e){}};
+let pitches=[],sel=-1,undo=null;
+const uL=()=>S.unit==='mph'?'mph':'km/h';
+const kmh=p=>p.hz/hzPerKmh(S);
+const fmt=v=>(S.unit==='mph'?v/1.609344:v).toFixed(1);
+function status(t,warn,html){const e=$('st');e.className=warn?'warn':'';if(html)e.innerHTML=t;else e.textContent=t}
+
+function render(flash){
+  $('unit').textContent=uL();$('cnt').textContent=pitches.length+' 球';
+  const p=pitches[sel>=0?sel:pitches.length-1];
+  $('spd').textContent=p?fmt(kmh(p)):'--.-';
+  $('sub').textContent=p?`都卜勒 ${p.hz.toFixed(0)} Hz · 訊噪比 ${p.snr.toFixed(0)} dB · 第 ${pitches.indexOf(p)+1} 球`:'還沒有紀錄';
+  if(flash){const s=$('spd');s.classList.remove('flash');void s.offsetWidth;s.classList.add('flash')}
+  if(p&&p.spec)drawSpec(p.spec.db,p.spec.bg,p.spec.bin,p.hz);else if(!live)drawSpec(null);
+  const vs=pitches.map(kmh);
+  $('sum').innerHTML=vs.length?`<span>最快 <b>${fmt(Math.max(...vs))}</b> ${uL()}</span><span>平均 <b>${fmt(vs.reduce((a,b)=>a+b,0)/vs.length)}</b> ${uL()}</span><span>共 <b>${vs.length}</b> 球</span>`:'';
+  $('hist').innerHTML=pitches.length?pitches.map((q,i)=>`<li data-i="${i}" class="${i===sel?'sel':''}"><span class="num i">#${i+1}</span><span><span class="num v">${fmt(kmh(q))}</span> <span class="small">${uL()} · ${q.hz.toFixed(0)} Hz · ${q.snr.toFixed(0)} dB · ${q.src==='live'?q.when:q.t.toFixed(1)+' 秒'}</span></span><button class="btn" data-del="${i}">刪除</button></li>`).reverse().join(''):'<li class="empty">量到的每一球會列在這裡。</li>';
+}
+
+const cv=$('spec');let specArgs=[null];
+function drawSpec(db,bg,bin,peak){specArgs=[db,bg,bin,peak];const r=window.devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;
+  if(!W||!H)return;cv.width=W*r;cv.height=H*r;const c=cv.getContext('2d');c.setTransform(r,0,0,r,0,0);c.clearRect(0,0,W,H);
+  const K=hzPerKmh(S),fMax=S.vmax*K*1.15,X=hz=>hz/fMax*W,pb=18;
+  c.fillStyle='rgba(244,247,242,.07)';c.fillRect(X(S.vmin*K),0,X(S.vmax*K)-X(S.vmin*K),H-pb);
+  c.font='12px "Barlow Condensed",sans-serif';c.fillStyle='rgba(244,247,242,.6)';c.textAlign='center';
+  const unitK=S.unit==='mph'?1.609344:1,stepV=W<420?100:50;
+  for(let v=stepV;v*unitK<=S.vmax*1.15;v+=stepV){const x=X(v*unitK*K);c.fillRect(x,H-pb-4,1,4);c.fillText(String(v),x,H-4)}
+  if(!db){c.fillText('頻譜會顯示在這裡',W/2,(H-pb)/2);return}
+  const kM=Math.min(db.length-1,Math.ceil(fMax/bin)),a=bg?Array.from(db,(v,k)=>v-bg[k]):db;let mx=-1e9;for(let k=2;k<=kM;k++)if(a[k]>mx)mx=a[k];
+  const top=bg?Math.max(mx+3,S.thr+10):mx+3,span=bg?top+12:60,Y=v=>Math.max(0,Math.min(H-pb,(top-v)/span*(H-pb)));
+  c.beginPath();c.strokeStyle='#f4f7f2';c.lineWidth=1.5;for(let k=2;k<=kM;k++){const x=X(k*bin),y=Y(a[k]);k===2?c.moveTo(x,y):c.lineTo(x,y)}c.stroke();
+  if(bg){c.setLineDash([5,5]);c.strokeStyle='rgba(255,140,130,.8)';c.beginPath();c.moveTo(0,Y(S.thr));c.lineTo(W,Y(S.thr));c.stroke();c.setLineDash([]);
+    c.textAlign='left';c.fillStyle='rgba(255,170,160,.9)';c.fillText('門檻 '+S.thr+' dB',6,Math.max(12,Y(S.thr)-4))}
+  if(peak){const x=X(peak);c.fillStyle='rgba(255,95,85,.5)';c.fillRect(x-1,0,2,H-pb);c.fillStyle='#ff5f55';c.beginPath();c.moveTo(x-6,0);c.lineTo(x+6,0);c.lineTo(x,9);c.fill()}
+}
+new ResizeObserver(()=>drawSpec(...specArgs)).observe(cv);
+
+function addPitch(p,src){p.src=src;if(src==='live')p.when=new Date().toLocaleTimeString('zh-TW',{hour12:false});pitches.push(p);sel=-1;render(true)}
+
+let live=false,ac,an,stream,fd,td,bgL,warm,grp,frame=0,raf;
+async function startLive(){
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1}})}
+  catch(e){status('無法使用麥克風：這個頁面在 Claude 裡會被擋。請改用「分析錄音檔」，或把 HTML 放到 https 網址再開。',true);return}
+  ac=new(window.AudioContext||window.webkitAudioContext)();await ac.resume();an=ac.createAnalyser();an.fftSize=ac.sampleRate>=32000?4096:2048;
+  an.smoothingTimeConstant=0;an.minDecibels=-160;an.maxDecibels=0;ac.createMediaStreamSource(stream).connect(an);
+  fd=new Float32Array(an.frequencyBinCount);td=new Float32Array(an.fftSize);bgL=null;warm=0;grp=makeGrouper(p=>addPitch(p,'live'),3);
+  live=true;$('liveBtn').textContent='停止量測';$('dot').classList.add('on');$('modeLbl').textContent='量測中';
+  status(`取樣率 ${ac.sampleRate} Hz，前半秒建立背景雜訊後開始偵測。`);loop()}
+function stopLive(){live=false;cancelAnimationFrame(raf);if(stream)stream.getTracks().forEach(t=>t.stop());if(ac)ac.close();
+  $('liveBtn').textContent='開始量測';$('dot').classList.remove('on');$('modeLbl').textContent='最新一球';$('liveV').textContent='';$('lvl').style.width='0';status('已停止。')}
+function loop(){if(!live)return;an.getFloatFrequencyData(fd);for(let k=0;k<fd.length;k++)if(!isFinite(fd[k]))fd[k]=-200;
+  const bin=ac.sampleRate/an.fftSize,K=hzPerKmh(S),W=fd.length,kLo=Math.max(3,Math.ceil(S.vmin*K/bin)),kHi=Math.min(W-3,Math.floor(S.vmax*K/bin));
+  if(!bgL)bgL=Float32Array.from(fd);let d=null;if(warm>30)d=measure(fd,bgL,kLo,kHi,bin,K,S.thr);else warm++;
+  const pk=d?Math.round(d.hz/bin):-99;if(d)d.spec={db:fd.slice(),bg:bgL.slice(),bin};
+  for(let k=0;k<W;k++)bgL[k]+=(Math.abs(k-pk)<=4?0.008:0.04)*(fd[k]-bgL[k]);
+  grp.push(ac.currentTime,d);$('liveV').textContent=d?`即時 ${fmt(d.v)} ${uL()}`:'';
+  an.getFloatTimeDomainData(td);let m=0;for(const v of td)m=Math.max(m,Math.abs(v));const l=$('lvl');l.style.width=Math.min(100,m*100)+'%';l.style.background=m>0.95?'#d9342a':'#2f9e63';
+  if(++frame%2===0)drawSpec(fd,bgL,bin,d?d.hz:null);raf=requestAnimationFrame(loop)}
+
+async function runAnalysis(x,fs,src,note){
+  try{const out=await analyzeSamples(x,fs,S,p=>status(`分析中 ${Math.round(p*100)}%`));out.forEach(p=>addPitch(p,src));
+    if(!out.length)render();status(`分析完成：找到 ${out.length} 球。${note||''}`,!!note&&/削波/.test(note))}
+  catch(e){status(e.message==='short'?'錄音太短，至少要 1 秒。':'分析失敗，請換一個檔案再試。',true)}}
+$('file').addEventListener('change',async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;status('讀取中…');
+  try{const buf=await f.arrayBuffer(),O=window.OfflineAudioContext||window.webkitOfflineAudioContext,ctx=new O(1,1,48000);
+    const ab=await new Promise((res,rej)=>{const p=ctx.decodeAudioData(buf,res,rej);if(p&&p.catch)p.catch(rej)});
+    const fs=ab.sampleRate,max=fs*600;let n=Math.min(ab.length,max),x=new Float32Array(n);
+    for(let ch=0;ch<ab.numberOfChannels;ch++){const a=ab.getChannelData(ch);for(let i=0;i<n;i++)x[i]+=a[i]/ab.numberOfChannels}
+    let clip=0;for(let i=0;i<n;i++)if(Math.abs(x[i])>0.98)clip++;
+    let note=ab.length>max?'只分析了前 10 分鐘。':'';if(clip>n*1e-4)note+='錄音有削波，請調低第二級增益。';
+    await runAnalysis(x,fs,'file',note)}
+  catch(err){status('無法讀取這個音訊檔，請改存成 m4a 或 wav 再試。',true)}});
+$('simBtn').addEventListener('click',()=>{status('產生模擬訊號…');setTimeout(()=>runAnalysis(synth(48000,S),48000,'sim','（模擬訊號，預期 128、112、58 km/h 附近）'),0)});
+
+$('liveBtn').addEventListener('click',()=>live?stopLive():startLive());
+function setMode(m){$('mLive').setAttribute('aria-pressed',m==='live');$('mFile').setAttribute('aria-pressed',m==='file');$('livePanel').hidden=m!=='live';$('filePanel').hidden=m!=='file';if(m==='file'&&live)stopLive()}
+$('mLive').addEventListener('click',()=>setMode('live'));$('mFile').addEventListener('click',()=>setMode('file'));
+$('hist').addEventListener('click',e=>{const b=e.target.closest('[data-del]');if(b){pitches.splice(+b.dataset.del,1);sel=-1;render();return}
+  const li=e.target.closest('li[data-i]');if(li){sel=+li.dataset.i===sel?-1:+li.dataset.i;render()}});
+$('copyBtn').addEventListener('click',async()=>{if(!pitches.length)return status('還沒有紀錄可複製。');
+  const t=pitches.map((p,i)=>`第${i+1}球\t${fmt(kmh(p))} ${uL()}\t${p.hz.toFixed(0)} Hz`).join('\n');
+  try{await navigator.clipboard.writeText(t);status('已複製到剪貼簿。')}catch(e){status('瀏覽器不允許複製。',true)}});
+$('clrBtn').addEventListener('click',()=>{if(!pitches.length)return;undo=pitches;pitches=[];sel=-1;render();
+  status('已清除紀錄。<button class="btn" id="undoBtn" style="margin-left:8px">復原</button>',false,true);
+  $('undoBtn').addEventListener('click',()=>{pitches=undo;undo=null;render();status('已復原。')})});
+
+const F0={hb100:10.525,cdm324:24.125};
+function syncInputs(){$('sensor').value=S.sensor;$('f0').value=S.f0;$('f0').disabled=S.sensor!=='custom';$('units').value=S.unit;
+  for(const k of['ang','vmin','vmax','thr'])$(k).value=S[k]}
+$('sensor').addEventListener('change',e=>{S.sensor=e.target.value;if(F0[S.sensor])S.f0=F0[S.sensor];syncInputs();save();render()});
+$('f0').addEventListener('change',e=>{const v=+e.target.value;if(v>1&&v<100){S.f0=v;save();render()}else syncInputs()});
+$('units').addEventListener('change',e=>{S.unit=e.target.value;save();render()});
+const lim={ang:[0,45],vmin:[5,300],vmax:[20,400],thr:[6,40]};
+for(const k of Object.keys(lim))$(k).addEventListener('change',e=>{const v=+e.target.value;if(isFinite(v)&&v>=lim[k][0]&&v<=lim[k][1])S[k]=v;
+  if(S.vmax<=S.vmin+10)S.vmax=S.vmin+10;syncInputs();save();render()});
+syncInputs();render();
+}
+</script>
+</body>
+</html>
